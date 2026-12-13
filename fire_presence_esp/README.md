@@ -81,11 +81,15 @@ Every report, node to root and root to gateway, is the gateway's room object:
   `vision_detail` say which stage it is in, for how long, and why it failed.
 - `temp_c`, `hum_pct`: DHT11 on pin D10, read every 2 s (left out when the
   sensor is missing or failing).
-- `gas_mv`: gas sensor on pin D9, in calibrated millivolts (average of 16
-  ADC reads, every 1 s). For now the "gas sensor" is a potentiometer between
-  3V3 and GND with its wiper on D9: turn it past ~2/3 to trigger `SMOKE`.
-  A real analog gas sensor can replace it (max ~3.1 V on the pin; use a
-  divider for 5 V modules).
+- `gas_mv`: MQ-2 gas sensor, its AO voltage in calibrated millivolts
+  (average of 16 ADC reads, every 200 ms). Wiring: VCC to 5V, GND to GND,
+  DO unconnected, AO -> 5 kOhm -> D9 -> 10 kOhm -> GND (the driver undoes
+  this divider; readings go up to ~4575 mV, above that the ADC is at its
+  limit and the log says so once). For the first 90 s after boot the heater
+  warms up and `gas_mv` (and the hazard key) is left out; then the log
+  shows `gas: warmed up: gas_mv N now`. Calibrate `HAZARD_SMOKE_ON_MV` /
+  `_OFF_MV` from that clean-air baseline and a reading with lighter gas
+  (unlit) near the sensor. Settings: `SENSOR_GAS_*` in `config.h`.
 
 ## How the two cores are used
 

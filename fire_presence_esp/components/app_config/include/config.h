@@ -206,14 +206,23 @@
 #define SENSOR_DHT11_TEMP_MIN_C   (-20.0f)  /* plausibility window */
 #define SENSOR_DHT11_TEMP_MAX_C   60.0f
 
-/* Gas sensor: reports gas_mv (calibrated ADC millivolts).
- * PLACEHOLDER hardware: potentiometer between 3V3 and GND, wiper on XIAO
- * D9 = GPIO8 (ADC1 channel 7; also the Sense SD-slot MISO: slot stays empty).
- * A real analog gas sensor output can replace the wiper later (max ~3.1 V). */
+/* Gas sensor MQ-2 module: reports gas_mv = its AO voltage in calibrated mV.
+ * VCC to the XIAO 5V pin (heater, ~150 mA), GND to GND, DO unconnected.
+ * AO -> SENSOR_GAS_DIV_TOP_OHM -> D9 -> SENSOR_GAS_DIV_BOTTOM_OHM -> GND
+ * (AO swings up to 5 V, the ADC reads ~3.05 V max); the driver undoes the
+ * divider, so gas_mv is the sensor's own voltage (0 to ~4575 with 5k/10k).
+ * D9 = GPIO8 (ADC1 channel 7; also the Sense SD-slot MISO: slot stays empty). */
 #define SENSOR_GAS_ENABLED        1
 #define SENSOR_GAS_GPIO           8      /* XIAO D9, must be an ADC1 pin */
 #define SENSOR_GAS_INTERVAL_MS    200    /* fast, so SMOKE is noticed quickly (R24) */
 #define SENSOR_GAS_SAMPLES        16     /* averaged per read (each takes microseconds) */
+#define SENSOR_GAS_DIV_TOP_OHM    5000   /* AO -> D9 */
+#define SENSOR_GAS_DIV_BOTTOM_OHM 10000  /* D9 -> GND: 5 V on AO = 3.33 V on D9 (pin-safe; the
+                                            ADC reads to ~3.05 V, so gas_mv tops out ~4575) */
+#define SENSOR_GAS_WARMUP_S       10     /* heater warm-up after boot: no reading before */
+#define SENSOR_GAS_PIN_MAX_MV     3050   /* pin voltage at/above this = ADC near its limit */
+#define SENSOR_GAS_PIN_SAFE_MV    3400   /* GPIO absolute max is VDD + 0.3 V = 3.6 V */
+#define SENSOR_GAS_SUPPLY_MV      5000   /* module supply: AO never exceeds it */
 
 /* ===== Hazards (R18): sent as the gateway "hazard" key ================
  * Easy to change: the thresholds below, and HAZARD_RULES (add, remove or
@@ -242,8 +251,11 @@
 #define HAZARD_FIRE_OFF_C         42.0f
 
 #define HAZARD_SMOKE_ENABLED      1
-#define HAZARD_SMOKE_ON_MV        2000.0f  /* placeholder: pot turned past ~2/3 */
-#define HAZARD_SMOKE_OFF_MV       1800.0f
+/* MQ-2 AO voltage: calibrate. Read the baseline the "gas: warmed up" log
+ * line prints in clean air, then the value with lighter gas (unlit) near the
+ * sensor; set ON between them and OFF a few hundred mV below ON */
+#define HAZARD_SMOKE_ON_MV        2900.0f
+#define HAZARD_SMOKE_OFF_MV       2700.0f
 
 /*              enabled               name     sensor key  raise at            clear below */
 /* Panic button: push button from D8 to GND, internal pull-up (press = low).
@@ -376,6 +388,14 @@ _Static_assert(!(SENSOR_DHT11_ENABLED && SENSOR_GAS_ENABLED) || SENSOR_DHT11_GPI
                "DHT11 and gas sensor on the same pin");
 _Static_assert(SENSOR_GAS_GPIO >= 1 && SENSOR_GAS_GPIO <= 10, "gas sensor needs an ADC1 pin (GPIO1..10)");
 _Static_assert(SENSOR_GAS_SAMPLES >= 1 && SENSOR_GAS_SAMPLES <= 1024, "gas sample count");
+_Static_assert(SENSOR_GAS_DIV_TOP_OHM >= 0 && SENSOR_GAS_DIV_BOTTOM_OHM > 0, "gas divider resistors");
+_Static_assert((long long)SENSOR_GAS_SUPPLY_MV * SENSOR_GAS_DIV_BOTTOM_OHM /
+               (SENSOR_GAS_DIV_TOP_OHM + SENSOR_GAS_DIV_BOTTOM_OHM) <= SENSOR_GAS_PIN_SAFE_MV,
+               "gas divider lets an unsafe voltage reach the pin");
+_Static_assert(HAZARD_SMOKE_ON_MV < (double)SENSOR_GAS_PIN_MAX_MV *
+               (SENSOR_GAS_DIV_TOP_OHM + SENSOR_GAS_DIV_BOTTOM_OHM) / SENSOR_GAS_DIV_BOTTOM_OHM,
+               "SMOKE threshold is above the highest gas_mv this divider can measure");
+_Static_assert(HAZARD_SMOKE_ON_MV <= SENSOR_GAS_SUPPLY_MV, "SMOKE threshold above what the MQ-2 can output");
 /* every hazard rule: OFF below ON (hysteresis), name fits the gateway limit */
 #define HAZARD_RULE_CHECK(en, nm, k, on, off)                                        \
     _Static_assert((off) < (on), "hazard rule " nm ": clear-below must be < raise-at"); \

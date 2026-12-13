@@ -24,8 +24,8 @@ BLE devices are nearby, and the room's temperature and humidity, every 3 s.
   room, or that never move). The result is `ble_count`. Still an estimate:
   silent phones are missed, rotating addresses can double-count.
 - **Sensors:** a DHT11 on pin D10 gives `temp_c` and `hum_pct` every 2 s,
-  and a gas sensor on D9 gives `gas_mv` every 200 ms (placeholder hardware: a
-  potentiometer), through a pluggable sensor registry.
+  and an MQ-2 gas sensor on D9 gives `gas_mv` every 200 ms (after a 90 s
+  heater warm-up), through a pluggable sensor registry.
 - **Hazards:** configurable threshold rules turn sensor values into the
   gateway's `hazard` key: `FIRE` (temperature too high), `SMOKE` (gas
   sensor too high), otherwise `SAFE`.
@@ -98,9 +98,12 @@ root:  reports from all nodes (incl. itself) -> validate -> batch -> UDP -> gate
   Y5 16, Y4 18, Y3 17, Y2 15, VSYNC 38, HREF 47, PCLK 13
 - DHT11 data: D10 = GPIO9, 4.7-10 kOhm pull-up to 3V3. GPIO9 is also the
   Sense SD-slot MOSI: the SD slot stays empty
-- Gas sensor (placeholder: potentiometer 3V3-GND, wiper): D9 = GPIO8 =
-  ADC1 channel 7 (also the SD-slot MISO). Input max ~3.1 V (12 dB
-  attenuation); a 5 V gas module needs a divider
+- Gas sensor MQ-2 module: VCC to 5V (heater ~150 mA), GND, DO unconnected
+  (pulled up to 5 V on the module). AO -> 5 kOhm -> D9 -> 10 kOhm -> GND
+  (5 V -> 3.33 V: safe for the pin, abs. max 3.6 V; the ADC reads ~3.05 V
+  at 12 dB, so gas_mv tops out at ~4575 mV). D9 = GPIO8 = ADC1 channel 7
+  (also the SD-slot MISO). Compile-time checks: pin voltage <= 3.4 V, and
+  the SMOKE threshold below the highest measurable gas_mv
 - Panic button (R23): D8 = GPIO7 to GND, internal pull-up, press = low
   (also the SD-slot SCK)
 - Compile-time checks reject a sensor or panic pin that collides with a
@@ -149,7 +152,11 @@ R7. [done] Sensors: one interface (name, init, read -> named values, own
     sample interval), enabled per sensor in config.h. Reads run on their own
     task. Current set: DHT11 (temp_c, hum_pct), gas (gas_mv: averaged,
     eFuse-calibrated ADC millivolts; no calibration -> sensor off, never a
-    raw guess). A fake constant sensor
+    raw guess; MQ-2 since 2026-12-13: gas_mv = the module's AO voltage,
+    the divider undone (SENSOR_GAS_DIV_*), no reading during the first
+    SENSOR_GAS_WARMUP_S (90 s) after boot, so gas_mv and the hazard key are
+    omitted then instead of a cold value; the first warm reading is logged
+    as the baseline; a pin voltage at the ADC limit is logged once). A fake constant sensor
     exists for tests (SENSOR_FAKE_ENABLED, off; it also reports temp_c, so a
     compile-time check forbids both at once).
 R8. [done] Reports carry the latest value of every enabled, healthy,
@@ -542,8 +549,13 @@ two fixes freed ~40 KB, and vision now runs. Rules that keep it working:
   only 20 s at the gateway if the next report says SAFE
 - FIRE from a DHT11: it measures air at the node, reads at most ~50 °C and
   reacts slowly; it is a demo trigger, not a fire detector
-- Gas thresholds are in placeholder millivolts; a real sensor (e.g. MQ-2)
-  needs warm-up time and its own calibration before SMOKE means smoke
+- MQ-2: thresholds (2000 / 1700 mV AO) are uncalibrated defaults; set
+  them from the logged clean-air baseline. It reacts to LPG, propane,
+  hydrogen, alcohol and smoke alike, drifts with temperature and humidity,
+  and a new sensor needs 24-48 h burn-in. Each boot (also a watchdog
+  restart) gives 90 s without a gas reading or hazard key (the gateway
+  keeps the last hazard). The heater adds ~150 mA: weak USB supplies may
+  brown out (logged at boot by R21). A demo trigger, not a smoke detector
 - No authentication on gateway ingest
 - R20 picture endpoint has no authentication: anyone on the LAN can see
   every room of the mesh (privacy). Pictures can be up to one inference
@@ -563,8 +575,7 @@ two fixes freed ~40 KB, and vision now runs. Rules that keep it working:
 
 - New sensor types (pressure, light, battery voltage, ...)
 - More hazard rules (flood, gas types): one line in HAZARD_RULES
-- Real gas sensor in place of the potentiometer (ppm conversion inside
-  sensor_gas.c; heater warm-up before the value counts)
+- MQ-2 Rs/R0 ratio or ppm (clean-air R0 calibration) inside sensor_gas.c
 - R9 gateway discovery and R10 offline children (planned, see todo)
 - YOLO11n 320 model (~4x faster, sees fewer small people): sdkconfig switch
   + vision_model.h
@@ -617,9 +628,10 @@ two fixes freed ~40 KB, and vision now runs. Rules that keep it working:
   inclusive (unknown counts); laptops counted, earbuds and tags not
   ("better a false positive than a false negative"); learned fixtures in
   RAM only; learning times configurable with a demo switch
-- Gas sensor placeholder: potentiometer on D9, reported as calibrated
-  millivolts (gas_mv) so the threshold stays meaningful when a real sensor
-  replaces it
+- Gas sensor: MQ-2 on D9 (replaced the potentiometer placeholder,
+  2026-12-13), reported as calibrated AO millivolts (gas_mv, same key);
+  divider in hardware, undone in the driver; 90 s warm-up without a
+  reading so a cold heater never sends SMOKE or SAFE
 - Model embedded in the app (7 MB partition) so one upload flashes code and
   model; packed by tools/pio_espdl_model.py
 - First sensor: DHT11 on D10, read via RMT RX (no busy-wait); fake sensor
